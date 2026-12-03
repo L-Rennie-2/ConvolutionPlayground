@@ -1,15 +1,20 @@
 import { audioContext, createWavBlob, loadAudioFile } from "./audio.js?v=2";
-import { setWaveform, playWaveform, zoomIn, zoomOut, resetZoom } from "./waveforms.js";
+import {
+    setWaveform, playWaveform, zoomIn, zoomOut, resetZoom,
+    verticalZoomIn, verticalZoomOut, resetVerticalZoom, setVerticalZoom,
+    setLogarithmicDisplay
+} from "./waveforms.js?v=2";
 
 const byId = id => document.getElementById(id);
 // More control points allow finer adjustments across the logarithmic frequency axis.
 let curve = new Float32Array(Number(byId("graphic-import-resolution").value));
-const phaseCurve = new Float32Array(512);
+let phaseCurve = new Float32Array(Number(byId("graphic-phase-resolution").value));
 let drawingCurve = false;
 let lastCurvePoint = null;
 let drawingPhase = false;
 let lastPhasePoint = null;
 let generatedBuffer = null;
+let customPhaseBounds = null;
 
 // PCM16 WAV clips samples outside +/-1. Use IEEE float WAV when an IR has
 // over-range peaks so the preview and saved file retain the generated samples.
@@ -20,6 +25,24 @@ function peakOfBuffer(buffer) {
         for (let i = 0; i < samples.length; i += 1) peak = Math.max(peak, Math.abs(samples[i]));
     }
     return peak;
+}
+
+function normalizeBuffer(buffer, targetPeak = 0.99) {
+    const peak = peakOfBuffer(buffer);
+    if (peak === 0) return buffer;
+
+    const normalized = audioContext.createBuffer(
+        buffer.numberOfChannels,
+        buffer.length,
+        buffer.sampleRate
+    );
+    const gain = targetPeak / peak;
+    for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
+        const input = buffer.getChannelData(channel);
+        const output = normalized.getChannelData(channel);
+        for (let i = 0; i < input.length; i += 1) output[i] = input[i] * gain;
+    }
+    return normalized;
 }
 
 function createFloatWavBlob(buffer) {
@@ -83,7 +106,7 @@ function downloadPreviewWav(buffer, filename) {
 }
 
 async function showImpulseWaveform(buffer, mediaSource) {
-    const peaks = await setWaveform("output", buffer, mediaSource);
+    await setWaveform("output", buffer, mediaSource);
     let peak = 0;
     for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
         const samples = buffer.getChannelData(channel);
@@ -91,7 +114,7 @@ async function showImpulseWaveform(buffer, mediaSource) {
     }
     // Keep over-range peaks visible inside the waveform panel instead of
     // letting the drawing clip against its top and bottom edges.
-    peaks.views.getView("zoomview").setAmplitudeScale(peak > 1 ? 1 / peak : 1);
+    setVerticalZoom("output", peak > 1 ? 1 / peak : 1);
 }
 
 function nextPowerOfTwo(value) {
@@ -230,6 +253,46 @@ function amplitudeAtFrequency(frequency, gains) {
     return lowAmplitude * (1 - fraction) + highAmplitude * fraction;
 }
 
+function estimateMinimumPhaseCurve(pointCount, fullAccuracy = false) {
+    const sampleRate = audioContext.sampleRate;
+    const maxFrequency = Math.min(20000, sampleRate / 2);
+    const outputLength = Math.round(Number(byId("graphic-length").value) * sampleRate);
+    // Keep continuous graph redraws responsive; the copy action and renderer
+    // use the selected full accuracy below.
+    const fftLength = minimumPhaseFftSize(outputLength, fullAccuracy ? Infinity : 65536);
+    const { real, imag } = minimumPhaseSpectrum(
+        fftLength,
+        sampleRate,
+        frequency => [amplitudeAtFrequency(frequency, curve), 0]
+    );
+    const unwrapped = new Float64Array(fftLength / 2 + 1);
+    let previous = Math.atan2(imag[0], real[0]);
+    unwrapped[0] = previous;
+    for (let bin = 1; bin < unwrapped.length; bin += 1) {
+        let current = Math.atan2(imag[bin], real[bin]);
+        while (current - previous > Math.PI) current -= 2 * Math.PI;
+        while (current - previous < -Math.PI) current += 2 * Math.PI;
+        unwrapped[bin] = current;
+        previous = current;
+    }
+
+    const phases = new Float64Array(pointCount);
+    for (let i = 0; i < pointCount; i += 1) {
+        const frequency = 20 * Math.pow(maxFrequency / 20, i / (pointCount - 1));
+        const position = Math.min(fftLength / 2, frequency * fftLength / sampleRate);
+        const lower = Math.floor(position);
+        const upper = Math.min(fftLength / 2, lower + 1);
+        const fraction = position - lower;
+        phases[i] = (unwrapped[lower] * (1 - fraction) + unwrapped[upper] * fraction) * 180 / Math.PI;
+    }
+    return phases;
+}
+
+function minimumPhaseFftSize(outputLength, maximumLength = Infinity) {
+    const accuracy = Number(byId("graphic-minimum-phase-accuracy").value);
+    return Math.min(nextPowerOfTwo(outputLength * accuracy), maximumLength);
+}
+
 function phaseAtFrequency(frequency) {
     const minFrequency = 20;
     const maxFrequency = Math.min(20000, audioContext.sampleRate / 2);
@@ -246,7 +309,30 @@ function dbToAmplitude(db) {
     return Number.isFinite(db) ? Math.pow(10, db / 20) : 0;
 }
 
-// Read a loaded IR's magnitude spectrum into the editable graphic EQ curve.
+function setCustomPhaseCurve(values) {
+    phaseCurve.set(values);
+
+    let min = Infinity;
+    let max = -Infinity;
+    for (const value of values) {
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+    }
+    if (max - min < 1) {
+        min -= 180;
+        max += 180;
+    }
+    const padding = (max - min) * 0.06;
+    customPhaseBounds = { min: min - padding, max: max + padding };
+
+    const requiredRange = Math.max(Math.abs(min), Math.abs(max));
+    const availableRanges = [180, 360, 720, 1440];
+    const selectedRange = availableRanges.find(range => range >= requiredRange) ?? 1440;
+    byId("graphic-phase-range").value = String(selectedRange);
+    byId("graphic-phase").value = "custom";
+}
+
+// Read a loaded IR's magnitude and phase spectra into the editable curves.
 function loadImpulseIntoCurve(buffer) {
     const mono = buffer.getChannelData(0);
     const fftSize = nextPowerOfTwo(mono.length);
@@ -255,12 +341,26 @@ function loadImpulseIntoCurve(buffer) {
     for (let i = 0; i < mono.length; i += 1) real[i] = mono[i];
     fft(real, imag);
 
+    // Unwrap the loaded spectrum's phase before sampling it on the graphic's
+    // logarithmic frequency grid.
+    const unwrappedPhase = new Float64Array(fftSize / 2 + 1);
+    let previousPhase = Math.atan2(imag[0], real[0]);
+    unwrappedPhase[0] = previousPhase;
+    for (let bin = 1; bin < unwrappedPhase.length; bin += 1) {
+        let phase = Math.atan2(imag[bin], real[bin]);
+        while (phase - previousPhase > Math.PI) phase -= 2 * Math.PI;
+        while (phase - previousPhase < -Math.PI) phase += 2 * Math.PI;
+        unwrappedPhase[bin] = phase;
+        previousPhase = phase;
+    }
+
     const maxFrequency = Math.min(20000, audioContext.sampleRate / 2);
     let referenceMagnitude = 0;
     for (let bin = 1; bin <= fftSize / 2; bin += 1) {
         referenceMagnitude = Math.max(referenceMagnitude, Math.hypot(real[bin], imag[bin]));
     }
     referenceMagnitude = Math.max(referenceMagnitude, 1e-8);
+    const importedPhase = new Float64Array(phaseCurve.length);
     for (let i = 0; i < curve.length; i += 1) {
         const frequency = 20 * Math.pow(maxFrequency / 20, i / (curve.length - 1));
         const position = Math.min(fftSize / 2, Math.max(0, frequency * fftSize / buffer.sampleRate));
@@ -271,7 +371,18 @@ function loadImpulseIntoCurve(buffer) {
         const upperMagnitude = Math.hypot(real[upperBin], imag[upperBin]);
         const magnitude = (lowerMagnitude * (1 - fraction) + upperMagnitude * fraction) / referenceMagnitude;
         curve[i] = Math.max(-96, Math.min(24, 20 * Math.log10(Math.max(magnitude, 1e-8))));
+
     }
+    for (let i = 0; i < importedPhase.length; i += 1) {
+        const frequency = 20 * Math.pow(maxFrequency / 20, i / (importedPhase.length - 1));
+        const position = Math.min(fftSize / 2, Math.max(0, frequency * fftSize / buffer.sampleRate));
+        const lowerBin = Math.floor(position);
+        const upperBin = Math.min(fftSize / 2, lowerBin + 1);
+        const fraction = position - lowerBin;
+        importedPhase[i] = (unwrappedPhase[lowerBin] * (1 - fraction) +
+            unwrappedPhase[upperBin] * fraction) * 180 / Math.PI;
+    }
+    setCustomPhaseCurve(importedPhase);
     drawEqGraph();
 }
 
@@ -340,6 +451,7 @@ function drawEqGraph() {
     ctx.lineWidth = 3;
     ctx.stroke();
     ctx.lineWidth = 1;
+    drawPhaseGraph();
 }
 
 function drawPhaseGraph() {
@@ -364,7 +476,7 @@ function drawPhaseGraph() {
     const maxFrequency = Math.min(20000, sampleRate / 2);
     const outputLength = Math.round(Number(byId("graphic-length").value) * sampleRate);
     const phaseMode = byId("graphic-phase").value;
-    const phasePoints = 512;
+    const phasePoints = phaseCurve.length;
     const phases = new Float64Array(phasePoints);
     let minPhase = -180;
     let maxPhase = 180;
@@ -372,8 +484,8 @@ function drawPhaseGraph() {
     if (phaseMode === "custom") {
         phases.set(phaseCurve);
         const range = Number(byId("graphic-phase-range").value);
-        minPhase = -range;
-        maxPhase = range;
+        minPhase = customPhaseBounds?.min ?? -range;
+        maxPhase = customPhaseBounds?.max ?? range;
     } else if (phaseMode === "linear") {
         // The generated linear-phase IR is centered in its selected duration.
         const delay = Math.floor(outputLength / 2) / sampleRate;
@@ -382,31 +494,7 @@ function drawPhaseGraph() {
             phases[i] = -2 * Math.PI * frequency * delay * 180 / Math.PI;
         }
     } else {
-        // Estimate the minimum-phase curve on a fixed FFT grid so drawing stays responsive.
-        const phaseFftLength = 4096;
-        const { real, imag } = minimumPhaseSpectrum(
-            phaseFftLength,
-            sampleRate,
-            frequency => [amplitudeAtFrequency(frequency, curve), 0]
-        );
-        const unwrapped = new Float64Array(phaseFftLength / 2 + 1);
-        let previous = Math.atan2(imag[0], real[0]);
-        unwrapped[0] = previous;
-        for (let bin = 1; bin < unwrapped.length; bin += 1) {
-            let current = Math.atan2(imag[bin], real[bin]);
-            while (current - previous > Math.PI) current -= 2 * Math.PI;
-            while (current - previous < -Math.PI) current += 2 * Math.PI;
-            unwrapped[bin] = current;
-            previous = current;
-        }
-        for (let i = 0; i < phasePoints; i += 1) {
-            const frequency = 20 * Math.pow(maxFrequency / 20, i / (phasePoints - 1));
-            const position = Math.min(phaseFftLength / 2, frequency * phaseFftLength / sampleRate);
-            const lower = Math.floor(position);
-            const upper = Math.min(phaseFftLength / 2, lower + 1);
-            const fraction = position - lower;
-            phases[i] = (unwrapped[lower] * (1 - fraction) + unwrapped[upper] * fraction) * 180 / Math.PI;
-        }
+        phases.set(estimateMinimumPhaseCurve(phasePoints));
     }
 
     if (phaseMode !== "custom") {
@@ -499,9 +587,12 @@ function phaseGraphPoint(event) {
     const x = Math.max(0, Math.min(1, (event.clientX - rect.left - left) / (rect.width - left - right)));
     const y = Math.max(0, Math.min(1, (event.clientY - rect.top - top) / (rect.height - top - bottom)));
     const range = Number(byId("graphic-phase-range").value);
+    const degrees = customPhaseBounds
+        ? customPhaseBounds.max - y * (customPhaseBounds.max - customPhaseBounds.min)
+        : (1 - 2 * y) * range;
     return {
         index: Math.round(x * (phaseCurve.length - 1)),
-        degrees: (1 - 2 * y) * range
+        degrees
     };
 }
 
@@ -543,19 +634,61 @@ eqCanvas.addEventListener("pointermove", event => {
 });
 eqCanvas.addEventListener("pointerup", () => { drawingCurve = false; lastCurvePoint = null; });
 eqCanvas.addEventListener("pointercancel", () => { drawingCurve = false; lastCurvePoint = null; });
+const phaseCanvas = byId("phase-graph");
+phaseCanvas.addEventListener("pointerdown", event => {
+    if (byId("graphic-phase").value !== "custom") return;
+    drawingPhase = true;
+    lastPhasePoint = phaseGraphPoint(event);
+    drawPhaseCurveBetween(lastPhasePoint, lastPhasePoint);
+    phaseCanvas.setPointerCapture(event.pointerId);
+});
+phaseCanvas.addEventListener("pointermove", event => {
+    if (!drawingPhase) return;
+    const next = phaseGraphPoint(event);
+    drawPhaseCurveBetween(lastPhasePoint, next);
+    lastPhasePoint = next;
+});
+phaseCanvas.addEventListener("pointerup", () => { drawingPhase = false; lastPhasePoint = null; });
+phaseCanvas.addEventListener("pointercancel", () => { drawingPhase = false; lastPhasePoint = null; });
 const graphResizeObserver = new ResizeObserver(drawEqGraph);
 graphResizeObserver.observe(eqCanvas);
+graphResizeObserver.observe(byId("phase-graph"));
 drawEqGraph();
 
 byId("graphic-phase").addEventListener("change", drawEqGraph);
+byId("graphic-phase-range").addEventListener("change", () => {
+    customPhaseBounds = null;
+    drawEqGraph();
+});
 byId("graphic-length").addEventListener("change", drawEqGraph);
+byId("graphic-minimum-phase-accuracy").addEventListener("change", drawEqGraph);
+byId("graphic-phase-resolution").addEventListener("change", event => {
+    const resized = new Float32Array(Number(event.target.value));
+    for (let i = 0; i < resized.length; i += 1) {
+        const position = i * (phaseCurve.length - 1) / (resized.length - 1);
+        const lower = Math.floor(position);
+        const upper = Math.min(phaseCurve.length - 1, lower + 1);
+        const fraction = position - lower;
+        resized[i] = phaseCurve[lower] * (1 - fraction) + phaseCurve[upper] * fraction;
+    }
+    phaseCurve = resized;
+    drawEqGraph();
+});
+byId("copy-minimum-phase").addEventListener("click", () => {
+    // Use the same capped estimate as the minimum-mode graph, so every
+    // copied phase value matches what was shown at that frequency.
+    const minimumPhase = estimateMinimumPhaseCurve(phaseCurve.length);
+    setCustomPhaseCurve(minimumPhase);
+    drawEqGraph();
+});
 
 byId("render-graphic").addEventListener("click", () => {
     const sampleRate = audioContext.sampleRate;
     const outputLength = Math.round(Number(byId("graphic-length").value) * sampleRate);
-    const resolutionMultiplier = Number(byId("graphic-render-resolution").value);
-    const fftLength = nextPowerOfTwo(outputLength * resolutionMultiplier);
     const phaseMode = byId("graphic-phase").value;
+    const fftLength = phaseMode === "minimum"
+        ? minimumPhaseFftSize(outputLength)
+        : nextPowerOfTwo(outputLength);
     const responseAtFrequency = frequency => {
         const magnitude = amplitudeAtFrequency(frequency, curve);
         if (phaseMode !== "custom") return [magnitude, 0];
@@ -566,8 +699,20 @@ byId("render-graphic").addEventListener("click", () => {
         ? minimumPhaseImpulse(fftLength, sampleRate, responseAtFrequency, outputLength)
         : responseToImpulse(fftLength, sampleRate, responseAtFrequency, outputLength);
 
-    generatedBuffer = audioContext.createBuffer(1, impulse.length, sampleRate);
-    generatedBuffer.copyToChannel(impulse, 0);
+    // Give minimum-phase impulses a short silence before their sharp onset so
+    // the player has time to start before the peak arrives.
+    const leadingSilenceFrames = phaseMode === "minimum"
+        ? Math.round(sampleRate * 0.002)
+        : 0;
+    const renderedBuffer = audioContext.createBuffer(
+        1,
+        impulse.length + leadingSilenceFrames,
+        sampleRate
+    );
+    renderedBuffer.copyToChannel(impulse, 0, leadingSilenceFrames);
+    generatedBuffer = byId("graphic-normalize").checked
+        ? normalizeBuffer(renderedBuffer)
+        : renderedBuffer;
     const previewBlob = createPreviewWavBlob(generatedBuffer);
     showImpulseWaveform(generatedBuffer, previewBlob).catch(error => console.error("Could not display generated IR:", error));
     byId("play-output").disabled = false;
@@ -595,8 +740,12 @@ byId("graphic-ir-file").addEventListener("change", async event => {
     try {
         const buffer = await loadAudioFile(file);
         loadImpulseIntoCurve(buffer);
-        generatedBuffer = buffer;
-        await showImpulseWaveform(buffer, file);
+        generatedBuffer = byId("graphic-normalize").checked
+            ? normalizeBuffer(buffer)
+            : buffer;
+        await showImpulseWaveform(generatedBuffer, byId("graphic-normalize").checked
+            ? createPreviewWavBlob(generatedBuffer)
+            : file);
         byId("play-output").disabled = false;
         byId("save-graphic").disabled = false;
     } catch (error) {
@@ -609,7 +758,12 @@ byId("play-output").addEventListener("click", () => playWaveform("output"));
 for (const [button, action] of [["output-zoom-in", zoomIn], ["output-zoom-out", zoomOut], ["output-reset-zoom", resetZoom]]) {
     byId(button).addEventListener("click", () => action("output"));
 }
-
+for (const [button, action] of [["output-vertical-zoom-in", verticalZoomIn], ["output-vertical-zoom-out", verticalZoomOut], ["output-reset-vertical-zoom", resetVerticalZoom]]) {
+    byId(button).addEventListener("click", () => action("output"));
+}
+byId("output-logarithmic-display").addEventListener("change", event => {
+    setLogarithmicDisplay("output", event.target.checked);
+});
 byId("save-graphic").addEventListener("click", () => {
     if (generatedBuffer) downloadPreviewWav(generatedBuffer, "graphic-eq-impulse-response.wav");
 });

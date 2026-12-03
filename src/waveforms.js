@@ -1,4 +1,4 @@
-import { createWavBlob } from "./audio.js?v=2";
+import { audioContext, createWavBlob } from "./audio.js?v=2";
 
 // The page loads Peaks.js' browser bundle before the application module.
 const Peaks = window.peaks;
@@ -14,6 +14,47 @@ const durations = {
     ir: 0,
     output: 0
 };
+
+const amplitudeScales = {
+    input: 1,
+    ir: 1,
+    output: 1
+};
+
+const logarithmicDisplay = { input: false, ir: false, output: false };
+const sourceBuffers = { input: null, ir: null, output: null };
+
+// Compress the displayed sample amplitudes while keeping playback on the
+// original media source. This gives quiet details more vertical space.
+function makeDisplayBuffer(audioBuffer, logarithmic) {
+    const interpolationFactor = Math.max(1, Math.min(8, Math.floor(384000 / audioBuffer.sampleRate)));
+    if (!logarithmic && interpolationFactor === 1) return audioBuffer;
+
+    const displayBuffer = audioContext.createBuffer(
+        audioBuffer.numberOfChannels,
+        audioBuffer.length * interpolationFactor,
+        audioBuffer.sampleRate * interpolationFactor
+    );
+    const denominator = Math.log1p(99);
+
+    for (let channel = 0; channel < audioBuffer.numberOfChannels; channel += 1) {
+        const input = audioBuffer.getChannelData(channel);
+        const output = displayBuffer.getChannelData(channel);
+        for (let i = 0; i < input.length; i += 1) {
+            for (let step = 0; step < interpolationFactor; step += 1) {
+                const next = Math.min(i + 1, input.length - 1);
+                const fraction = step / interpolationFactor;
+                const sample = input[i] + (input[next] - input[i]) * fraction;
+                const displaySample = logarithmic
+                    ? Math.sign(sample) * Math.log1p(99 * Math.abs(sample)) / denominator
+                    : sample;
+                output[i * interpolationFactor + step] = displaySample;
+            }
+        }
+    }
+
+    return displayBuffer;
+}
 
 const mediaUrls = {
     input: null,
@@ -49,7 +90,7 @@ function addLinkedHandler(instance, event, handler) {
     linkedHandlers.push([instance, event, handler]);
 }
 
-function alignLinkedView(sourceRole, scale, startTime) {
+function alignLinkedView(sourceRole, visibleSeconds, startTime) {
     if (!linkedViews || !instances.input || !instances.output) return;
 
     const targetRole = sourceRole === "input" ? "output" : "input";
@@ -59,7 +100,7 @@ function alignLinkedView(sourceRole, scale, startTime) {
 
     syncing = true;
     try {
-        targetView.setZoom({ scale });
+        targetView.setZoom({ seconds: visibleSeconds });
         targetView.setStartTime(startTime);
     } finally {
         syncing = false;
@@ -181,6 +222,10 @@ async function createPeaks(audioBuffer, containerId, role, mediaSource) {
                 seconds: Math.min(audioBuffer.duration, INITIAL_VISIBLE_SECONDS)
             });
             view.setStartTime(0);
+            view.setAmplitudeScale(amplitudeScales[role]);
+
+            // Return the playhead to the waveform origin when playback ends.
+            peaks.on("player.ended", () => peaks.player.seek(0));
 
             resolve(peaks);
         });
@@ -198,6 +243,8 @@ export async function setWaveform(role, audioBuffer, mediaSource) {
     if (!containerIds[role]) {
         throw new Error(`Unknown waveform role: ${role}`);
     }
+
+    sourceBuffers[role] = audioBuffer;
 
     if (role === "input" || role === "output") {
         disconnectLinkedViews();
@@ -217,10 +264,10 @@ export async function setWaveform(role, audioBuffer, mediaSource) {
     durations[role] = audioBuffer.duration;
 
     instances[role] = await createPeaks(
-        audioBuffer,
+        makeDisplayBuffer(audioBuffer, logarithmicDisplay[role]),
         containerIds[role],
         role,
-        mediaSource
+        mediaSource ?? createWavBlob(audioBuffer)
     );
 
     // Reconnect input/output synchronisation when both exist.
@@ -229,6 +276,27 @@ export async function setWaveform(role, audioBuffer, mediaSource) {
     }
 
     return instances[role];
+}
+
+async function refreshDisplay(role) {
+    const source = sourceBuffers[role];
+    if (!source) return;
+
+    const view = getView(role);
+    const startTime = view?.getStartTime() ?? 0;
+    const visibleSeconds = view
+        ? view.getEndTime() - view.getStartTime()
+        : Math.min(source.duration, INITIAL_VISIBLE_SECONDS);
+    await setWaveform(role, source);
+
+    const refreshedView = getView(role);
+    refreshedView.setZoom({ seconds: visibleSeconds });
+    refreshedView.setStartTime(startTime);
+}
+
+export async function setLogarithmicDisplay(role, enabled) {
+    logarithmicDisplay[role] = enabled;
+    await refreshDisplay(role);
 }
 
 // Remove a waveform and its instance.
@@ -248,6 +316,7 @@ export function clearWaveform(role) {
     }
 
     durations[role] = 0;
+    sourceBuffers[role] = null;
 
     if (role === "input" || role === "output") {
         connectLinkedViews();
@@ -262,30 +331,28 @@ function connectLinkedViews() {
     if (!input || !output) return;
 
     // Synchronise zoom level.
-    addLinkedHandler(input, "zoom.update", event => {
-        if (!linkedViews || syncing) return;
-
-        syncing = true;
-
-        const outputView = getView("output");
-
-        outputView.setZoom({
-            scale: event.currentZoom
-        });
-
-        syncing = false;
-    });
-
-    addLinkedHandler(output, "zoom.update", event => {
+    addLinkedHandler(input, "zoom.update", () => {
         if (!linkedViews || syncing) return;
 
         syncing = true;
 
         const inputView = getView("input");
+        const outputView = getView("output");
 
-        inputView.setZoom({
-            scale: event.currentZoom
-        });
+        outputView.setZoom({ seconds: inputView.getEndTime() - inputView.getStartTime() });
+
+        syncing = false;
+    });
+
+    addLinkedHandler(output, "zoom.update", () => {
+        if (!linkedViews || syncing) return;
+
+        syncing = true;
+
+        const outputView = getView("output");
+        const inputView = getView("input");
+
+        inputView.setZoom({ seconds: outputView.getEndTime() - outputView.getStartTime() });
 
         syncing = false;
     });
@@ -348,7 +415,7 @@ export function stopAllWaveforms() {
     }
 }
 
-// Apply a zoom change while keeping the centre of the view.
+// Zoom in around the playhead; zoom out around the current view centre.
 function changeZoom(role, direction) {
     const view = getView(role);
 
@@ -385,23 +452,24 @@ function changeZoom(role, direction) {
         );
     }
 
-    const centre = (start + end) / 2;
+    const centre = direction === "in"
+        ? instances[role].player.getCurrentTime()
+        : (start + end) / 2;
     const newVisibleSeconds = newScale * viewWidth / sampleRate;
 
     view.setZoom({
         scale: newScale
     });
 
-    view.setStartTime(
-        Math.max(0, centre - newVisibleSeconds / 2)
-    );
+    const latestStart = Math.max(0, totalDuration - newVisibleSeconds);
+    view.setStartTime(Math.max(0, Math.min(latestStart, centre - newVisibleSeconds / 2)));
 
     // Keep both input and output at the exact same scale and time after each
     // zoom button press, avoiding small differences from time-to-scale rounding.
     // Only input and output participate in linked zoom. The IR has its own
     // independent view even while input/output linking is enabled.
     if (role === "input" || role === "output") {
-        alignLinkedView(role, newScale, view.getStartTime());
+        alignLinkedView(role, newVisibleSeconds, view.getStartTime());
     }
 }
 
@@ -424,4 +492,23 @@ export function resetZoom(role) {
 
         view.setStartTime(0);
     }
+}
+
+export function setVerticalZoom(role, scale) {
+    const view = getView(role);
+    if (!view) return;
+    amplitudeScales[role] = Math.max(0.05, Math.min(8, scale));
+    view.setAmplitudeScale(amplitudeScales[role]);
+}
+
+export function verticalZoomIn(role) {
+    setVerticalZoom(role, amplitudeScales[role] * ZOOM_FACTOR);
+}
+
+export function verticalZoomOut(role) {
+    setVerticalZoom(role, amplitudeScales[role] / ZOOM_FACTOR);
+}
+
+export function resetVerticalZoom(role) {
+    setVerticalZoom(role, 1);
 }

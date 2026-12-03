@@ -16,8 +16,12 @@ import {
     stopAllWaveforms,
     zoomIn,
     zoomOut,
-    resetZoom
-} from "./waveforms.js";
+    resetZoom,
+    verticalZoomIn,
+    verticalZoomOut,
+    resetVerticalZoom,
+    setLogarithmicDisplay
+} from "./waveforms.js?v=2";
 
 let inputBuffer = null;
 let irBuffer = null;
@@ -186,6 +190,12 @@ for (const role of ["ir", "input", "output"]) {
     document.getElementById(`${role}-zoom-in`).addEventListener("click", () => zoomIn(role));
     document.getElementById(`${role}-zoom-out`).addEventListener("click", () => zoomOut(role));
     document.getElementById(`${role}-reset-zoom`).addEventListener("click", () => resetZoom(role));
+    document.getElementById(`${role}-vertical-zoom-in`).addEventListener("click", () => verticalZoomIn(role));
+    document.getElementById(`${role}-vertical-zoom-out`).addEventListener("click", () => verticalZoomOut(role));
+    document.getElementById(`${role}-reset-vertical-zoom`).addEventListener("click", () => resetVerticalZoom(role));
+    document.getElementById(`${role}-logarithmic-display`).addEventListener("change", event => {
+        setLogarithmicDisplay(role, event.target.checked);
+    });
 }
 
 // Input/output synchronisation.

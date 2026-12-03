@@ -9,7 +9,7 @@
     <link rel="stylesheet" href="style.css">
 
     <script src="vendor/peaks.min.js"></script>
-    <script type="module" src="src/main.js"></script>
+    <script type="module" src="src/main.js?v=2"></script>
 </head>
 
 <body>
@@ -36,6 +36,10 @@
                         <button id="ir-zoom-in" type="button" aria-label="Zoom in impulse response">+</button>
                         <button id="ir-zoom-out" type="button" aria-label="Zoom out impulse response">-</button>
                         <button id="ir-reset-zoom" type="button">Reset zoom</button>
+                        <button id="ir-vertical-zoom-in" type="button" aria-label="Increase impulse response vertical zoom" title="Increase waveform height">V+</button>
+                        <button id="ir-vertical-zoom-out" type="button" aria-label="Decrease impulse response vertical zoom" title="Decrease waveform height">V-</button>
+                        <button id="ir-reset-vertical-zoom" type="button" title="Reset waveform height">Reset height</button>
+                        <label><input id="ir-logarithmic-display" type="checkbox"> Log amplitude</label>
                     </div>
                 </div>
                 <div class="waveform-actions">
@@ -62,6 +66,10 @@
                         <button id="input-zoom-in" type="button" aria-label="Zoom in input">+</button>
                         <button id="input-zoom-out" type="button" aria-label="Zoom out input">-</button>
                         <button id="input-reset-zoom" type="button">Reset zoom</button>
+                        <button id="input-vertical-zoom-in" type="button" aria-label="Increase input vertical zoom" title="Increase waveform height">V+</button>
+                        <button id="input-vertical-zoom-out" type="button" aria-label="Decrease input vertical zoom" title="Decrease waveform height">V-</button>
+                        <button id="input-reset-vertical-zoom" type="button" title="Reset waveform height">Reset height</button>
+                        <label><input id="input-logarithmic-display" type="checkbox"> Log amplitude</label>
                     </div>
                     <label class="link-control">
                         <input type="checkbox" id="link-views" checked>
@@ -88,6 +96,10 @@
                         <button id="output-zoom-in" type="button" aria-label="Zoom in output">+</button>
                         <button id="output-zoom-out" type="button" aria-label="Zoom out output">-</button>
                         <button id="output-reset-zoom" type="button">Reset zoom</button>
+                        <button id="output-vertical-zoom-in" type="button" aria-label="Increase output vertical zoom" title="Increase waveform height">V+</button>
+                        <button id="output-vertical-zoom-out" type="button" aria-label="Decrease output vertical zoom" title="Decrease waveform height">V-</button>
+                        <button id="output-reset-vertical-zoom" type="button" title="Reset waveform height">Reset height</button>
+                        <label><input id="output-logarithmic-display" type="checkbox"> Log amplitude</label>
                     </div>
                 </div>
                 <div class="waveform-actions">

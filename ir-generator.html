@@ -21,6 +21,14 @@
             <div class="eq-graph-wrap">
                 <canvas id="eq-graph" aria-label="Draw the equalizer response from 20 hertz to 20 kilohertz"></canvas>
             </div>
+            <div class="phase-graph-heading">
+                <strong>Phase response</strong>
+                <button id="copy-minimum-phase" type="button">Copy minimum phase to custom</button>
+                <span id="phase-mode-label">Minimum phase</span>
+            </div>
+            <div class="phase-graph-wrap">
+                <canvas id="phase-graph" aria-label="Phase response across frequency in degrees"></canvas>
+            </div>
             <table class="generator-settings">
                 <tbody>
                     <tr>
@@ -33,15 +41,19 @@
                         <option value="2048">2,048 points</option>
                         <option value="4096" selected>4,096 points</option>
                         <option value="8192">8,192 points</option>
+                        <option value="16384">16,384 points</option>
+                        <option value="32768">32,768 points</option>
+                        <option value="65536">65,536 points</option>
+                        <option value="131072">131,072 points</option>
                         </select></td>
                     </tr>
                     <tr>
-                        <th scope="row"><label for="graphic-render-resolution">Generation resolution</label></th>
-                        <td><select id="graphic-render-resolution">
-                        <option value="1" selected>1x (standard)</option>
-                        <option value="2">2x</option>
-                        <option value="4">4x</option>
-                        <option value="8">8x</option>
+                        <th scope="row"><label for="graphic-minimum-phase-accuracy">Minimum phase accuracy</label></th>
+                        <td><select id="graphic-minimum-phase-accuracy">
+                        <option value="1" selected>Standard</option>
+                        <option value="2">High</option>
+                        <option value="4">Very high</option>
+                        <option value="8">Maximum</option>
                         </select></td>
                         <th scope="row"><label for="graphic-length">IR length</label></th>
                         <td><select id="graphic-length">
@@ -53,6 +65,8 @@
                         <option value="2">2 seconds</option>
                         <option value="5">5 seconds</option>
                         <option value="10">10 seconds</option>
+                        <option value="20">20 seconds</option>
+                        <option value="30">30 seconds</option>
                         </select></td>
                     </tr>
                     <tr>
@@ -60,8 +74,37 @@
                         <td><select id="graphic-phase">
                         <option value="minimum" selected>Minimum phase</option>
                         <option value="linear">Linear phase</option>
+                        <option value="custom">Custom (draw phase)</option>
                         </select></td>
-                        <td colspan="2"></td>
+                        <th scope="row"><label for="graphic-phase-range">Draw range</label></th>
+                        <td><select id="graphic-phase-range">
+                            <option value="180">+/-180 deg</option>
+                            <option value="360" selected>+/-360 deg</option>
+                            <option value="720">+/-720 deg</option>
+                            <option value="1440">+/-1440 deg</option>
+                        </select></td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="graphic-phase-resolution">Phase points</label></th>
+                        <td><select id="graphic-phase-resolution">
+                            <option value="128">128 points</option>
+                            <option value="256">256 points</option>
+                            <option value="512" selected>512 points</option>
+                            <option value="1024">1,024 points</option>
+                            <option value="2048">2,048 points</option>
+                            <option value="4096">4,096 points</option>
+                            <option value="8192">8,192 points</option>
+                            <option value="16384">16,384 points</option>
+                            <option value="32768">32,768 points</option>
+                            <option value="65536">65,536 points</option>
+                            <option value="131072">131,072 points</option>
+                        </select></td>
+                        <th scope="row"></th>
+                        <td></td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="graphic-normalize">Output level</label></th>
+                        <td colspan="3"><label><input id="graphic-normalize" type="checkbox"> Normalize output to 0.99 peak</label></td>
                     </tr>
                 </tbody>
             </table>
@@ -77,6 +120,10 @@
                         <button id="output-zoom-in" type="button" aria-label="Zoom in">+</button>
                         <button id="output-zoom-out" type="button" aria-label="Zoom out">-</button>
                         <button id="output-reset-zoom" type="button">Reset zoom</button>
+                        <button id="output-vertical-zoom-in" type="button" aria-label="Increase vertical zoom" title="Increase waveform height">V+</button>
+                        <button id="output-vertical-zoom-out" type="button" aria-label="Decrease vertical zoom" title="Decrease waveform height">V-</button>
+                        <button id="output-reset-vertical-zoom" type="button" title="Reset waveform height">Reset height</button>
+                        <label><input id="output-logarithmic-display" type="checkbox"> Log amplitude</label>
                     </div>
                     <div class="waveform-actions">
                         <button id="play-output" type="button" disabled>Play</button>
@@ -87,6 +134,6 @@
         </section>
     </main>
     <script src="vendor/peaks.min.js"></script>
-    <script type="module" src="src/irGenerator.js?v=9"></script>
+    <script type="module" src="src/irGenerator.js?v=12"></script>
 </body>
 </html>
